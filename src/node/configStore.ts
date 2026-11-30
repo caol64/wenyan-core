@@ -78,10 +78,20 @@ class ConfigStore {
     }
 
     async addThemeFile(themeId: string, themeContent: string): Promise<string> {
-        const filePath = `themes/${themeId}.css`;
-        const absoluteFilePath = path.join(configDir, filePath);
+        if (!themeId || themeId === "." || themeId === ".." || /[/\\<>:"|?*]/.test(themeId)
+            || [...themeId].some((char) => char.charCodeAt(0) < 32)) {
+            throw new Error("主题名称无效");
+        }
 
-        await ensureDir(path.dirname(absoluteFilePath));
+        const filePath = `themes/${themeId}.css`;
+        const themesDir = path.resolve(configDir, "themes");
+        const absoluteFilePath = path.resolve(configDir, filePath);
+        const relativePath = path.relative(themesDir, absoluteFilePath);
+        if (!relativePath || relativePath.startsWith(`..${path.sep}`) || relativePath === ".." || path.isAbsolute(relativePath)) {
+            throw new Error("主题名称无效");
+        }
+
+        await ensureDir(themesDir);
         await fs.writeFile(absoluteFilePath, themeContent, "utf-8");
 
         return filePath;
