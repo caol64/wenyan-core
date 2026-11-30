@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  contents: read
   id-token: write
 
 jobs:
@@ -23,8 +24,11 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: '24'
+          cache: pnpm
+          cache-dependency-path: package.json
+
+      - name: Install dependencies
+        run: pnpm install --no-frozen-lockfile
 
       - name: Publish to npm
-        run: |
-          pnpm install
-          pnpm publish --access public --no-git-checks
+        run: pnpm publish --access public --no-git-checks
