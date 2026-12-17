@@ -68,18 +68,22 @@ export interface PublishOptions {
 
 | 参数           | 说明              |
 | ------------ | --------------- |
-| appId        | 微信公众号 AppID     |
+| appId        | 微信公众号 AppID 或本地凭据别名     |
 | appSecret    | 微信公众号 AppSecret |
 | relativePath | 本地图片的相对路径       |
 
 > [!NOTE]
 > 
-> 如果未传入 `appId / appSecret`，将自动从环境变量读取：
+> 本地直接发布时，显式传入的 `appId` 和 `appSecret` 优先。仅传入 `appId` 时，先匹配环境变量，再按 AppID 或别名查找本地凭据。
+>
+> 不传 `appId` 时，优先使用完整的环境变量：
 >
 > ```bash
 > WECHAT_APP_ID
 > WECHAT_APP_SECRET
 > ```
+>
+> 如果环境变量不完整，则使用本地存储中唯一有效的公众号凭据；没有有效凭据时会报错，有多个时需显式提供 AppID 或别名。远程发布由服务端解析凭据。
 
 ### 示例
 

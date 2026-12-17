@@ -1,12 +1,13 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // 使用 vi.hoisted 确保 mock 对象在 vi.mock 提升时已定义
-const { mockWechatClient } = vi.hoisted(() => {
+const { mockWechatClient, mockCredentials } = vi.hoisted(() => {
     return {
+        mockCredentials: {} as Record<string, { appSecret: string; alias?: string }>,
         mockWechatClient: {
             fetchAccessToken: vi.fn(),
             uploadMaterial: vi.fn(),
@@ -14,6 +15,14 @@ const { mockWechatClient } = vi.hoisted(() => {
         }
     };
 });
+
+vi.mock("../../src/node/credentialStoreNodeAdapter.js", () => ({
+    NodeCredentialStorageAdapter: vi.fn().mockImplementation(() => ({
+        loadCredential: vi.fn().mockResolvedValue({ wechat: mockCredentials }),
+        saveCredential: vi.fn(),
+        clearCredential: vi.fn(),
+    })),
+}));
 
 vi.mock("../../src/wechat.js", () => {
     return {
@@ -52,16 +61,17 @@ vi.mock("../../src/node/tokenStoreNodeAdapter.js", () => {
 });
 
 // 在 mock 之后导入
-import { publishToDraft, publishToWechatDraft, wechatPublisher } from "../../src/node/publish.js";
+import { publishToDraft, publishToWechatDraft, publishImageTextToWechatDraft, wechatPublisher } from "../../src/node/publish.js";
 
 describe("publish.ts tests", () => {
     beforeEach(async () => {
         vi.clearAllMocks();
         // Clear wechatPublisher cache between tests
         await wechatPublisher.clearCache();
+        for (const appId of Object.keys(mockCredentials)) delete mockCredentials[appId];
 
-        process.env.WECHAT_APP_ID = "mock_app_id";
-        process.env.WECHAT_APP_SECRET = "mock_app_secret";
+        vi.stubEnv("WECHAT_APP_ID", "mock_app_id");
+        vi.stubEnv("WECHAT_APP_SECRET", "mock_app_secret");
 
         mockWechatClient.fetchAccessToken.mockResolvedValue({
             access_token: "mock_token",
@@ -89,7 +99,62 @@ describe("publish.ts tests", () => {
             }
             return Promise.reject(new Error("Not found"));
         });
-        global.fetch = mockFetch;
+        vi.stubGlobal("fetch", mockFetch);
+    });
+
+    afterEach(() => {
+        vi.unstubAllEnvs();
+        vi.unstubAllGlobals();
+    });
+
+    it("uses a unique stored credential for both article types", async () => {
+        vi.stubEnv("WECHAT_APP_ID", "");
+        vi.stubEnv("WECHAT_APP_SECRET", "");
+        mockCredentials["stored-app"] = { appSecret: "stored-secret", alias: "main" };
+        const imgPath = path.join(__dirname, "../wenyan.jpg");
+
+        await publishToWechatDraft({ title: "文章", content: "", cover: imgPath });
+        expect(mockWechatClient.fetchAccessToken).toHaveBeenCalledWith("stored-app", "stored-secret");
+        await wechatPublisher.clearCache();
+        mockWechatClient.fetchAccessToken.mockClear();
+        await publishImageTextToWechatDraft({ title: "图片", content: "", images: [imgPath] });
+        expect(mockWechatClient.fetchAccessToken).toHaveBeenCalledWith("stored-app", "stored-secret");
+    });
+
+    it("prefers complete environment credentials even with multiple stored accounts", async () => {
+        mockCredentials["mock_app_id"] = { appSecret: "different-secret" };
+        mockCredentials["other"] = { appSecret: "other-secret" };
+        await publishToWechatDraft({ title: "文章", content: "", cover: path.join(__dirname, "../wenyan.jpg") });
+        expect(mockWechatClient.fetchAccessToken).toHaveBeenCalledWith("mock_app_id", "mock_app_secret");
+    });
+
+    it("rejects missing or ambiguous credentials before contacting WeChat", async () => {
+        vi.stubEnv("WECHAT_APP_SECRET", "");
+        const article = { title: "文章", content: "", cover: path.join(__dirname, "../wenyan.jpg") };
+        await expect(publishToWechatDraft(article)).rejects.toThrow("未找到公众号凭据");
+        mockCredentials["first"] = { appSecret: "first-secret" };
+        mockCredentials["second"] = { appSecret: "second-secret" };
+        await expect(publishToWechatDraft(article)).rejects.toThrow("请显式提供 AppID 或别名");
+        expect(mockWechatClient.fetchAccessToken).not.toHaveBeenCalled();
+    });
+
+    it.each(["stored-app", "main"])("resolves explicit AppID or alias %s", async (appId) => {
+        mockCredentials["stored-app"] = { appSecret: "stored-secret", alias: "main" };
+        mockCredentials["other"] = { appSecret: "other-secret" };
+        await publishToWechatDraft(
+            { title: "文章", content: "", cover: path.join(__dirname, "../wenyan.jpg") },
+            { appId },
+        );
+        expect(mockWechatClient.fetchAccessToken).toHaveBeenCalledWith("stored-app", "stored-secret");
+    });
+
+    it("preserves explicit credentials over environment and storage", async () => {
+        mockCredentials["explicit"] = { appSecret: "stored-secret" };
+        await publishToWechatDraft(
+            { title: "文章", content: "", cover: path.join(__dirname, "../wenyan.jpg") },
+            { appId: "explicit", appSecret: "explicit-secret" },
+        );
+        expect(mockWechatClient.fetchAccessToken).toHaveBeenCalledWith("explicit", "explicit-secret");
     });
 
     it("should publish article successfully", async () => {

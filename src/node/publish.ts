@@ -213,9 +213,12 @@ async function getAppIdAndSecret(
         return { appId: envAppId, appSecret: envAppSecret };
     }
 
-    // 如果参数和环境变量中都没有提供 appId，则无法确定凭据来源，抛出错误
     if (!appId) {
-        throw new Error("未提供 AppID：请通过参数、环境变量或配置文件指定。");
+        const credential = await credentialStore.getUniqueWechatCredential();
+        if (credential) {
+            return { appId: credential.appId, appSecret: credential.appSecret };
+        }
+        throw new Error("未找到公众号凭据：请通过参数、环境变量或配置文件提供 AppID 和 AppSecret。");
     }
 
     const credential = await credentialStore.getWechatCredential(appId);

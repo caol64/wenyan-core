@@ -2,6 +2,28 @@ import { describe, expect, it, vi } from "vitest";
 import { CredentialStore, type CredentialStorageAdapter, type WenyanCredential } from "../src/credentialStore.js";
 
 describe("credentialStore.ts tests", () => {
+    it("selects only a unique valid stored credential", async () => {
+        const wechat: NonNullable<WenyanCredential["wechat"]> = {
+            "": { appSecret: "missing-id" },
+            invalid: { appSecret: "" },
+        };
+        const store = new CredentialStore({
+            loadCredential: vi.fn().mockResolvedValue({ wechat }),
+            saveCredential: vi.fn(),
+            clearCredential: vi.fn(),
+        });
+
+        await expect(store.getUniqueWechatCredential()).resolves.toBeNull();
+        wechat["wx-app"] = { appSecret: "secret", alias: "main" };
+        await expect(store.getUniqueWechatCredential()).resolves.toEqual({
+            appId: "wx-app",
+            appSecret: "secret",
+            alias: "main",
+        });
+        wechat["wx-other"] = { appSecret: "other-secret" };
+        await expect(store.getUniqueWechatCredential()).rejects.toThrow("请显式提供 AppID 或别名");
+    });
+
     it("should resolve a credential by exact appId before alias lookup", async () => {
         const adapter: CredentialStorageAdapter = {
             loadCredential: vi.fn().mockResolvedValue({
@@ -150,6 +172,7 @@ describe("credentialStore.ts tests", () => {
         });
 
         await expect(loadStore.getWechatCredential("wx-app")).rejects.toThrow("无法加载凭据: disk broken");
+        await expect(loadStore.getUniqueWechatCredential()).rejects.toThrow("无法加载凭据: disk broken");
 
         const saveStore = new CredentialStore({
             loadCredential: vi.fn().mockResolvedValue(null),

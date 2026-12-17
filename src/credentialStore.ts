@@ -72,6 +72,21 @@ export class CredentialStore {
         return null;
     }
 
+    async getUniqueWechatCredential(): Promise<{ appId: string; appSecret: string; alias?: string } | null> {
+        await this.initPromise;
+        const entries = Object.entries(this.credential.wechat ?? {})
+            .filter(([appId, item]) => appId && item?.appSecret);
+
+        if (entries.length > 1) {
+            throw new Error("存在多个公众号凭据，请显式提供 AppID 或别名。");
+        }
+        if (entries.length === 0) {
+            return null;
+        }
+        const [appId, item] = entries[0];
+        return { appId, ...item };
+    }
+
     /**
      * 保存或更新微信凭据
      */
