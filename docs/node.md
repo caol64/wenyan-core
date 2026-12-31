@@ -15,10 +15,10 @@
 在 Node 环境中，由于不存在浏览器 DOM，Wenyan 使用 **JSDOM** 模拟 DOM 来完成完整的渲染流程。你需要安装下列库：
 
 ```bash
-npm install jsdom
+npm install @wenyan-md/core jsdom form-data-encoder formdata-node
 ```
 
-核心能力由以下函数提供：
+Node 便捷入口为 `@wenyan-md/core/wrapper`，提供以下核心能力：
 
 ```ts
 renderStyledContent()
@@ -50,12 +50,10 @@ async function renderStyledContent(
 
 ### 功能说明
 
-渲染 Markdown 并应用主题样式，输出 HTML 字符串。
+渲染 Markdown 正文并应用主题样式，输出 HTML 字符串。若需要解析 frontmatter 并保留标题、封面等元数据，请使用下文的 `prepareRenderContext()`。
 
 ```text
-Markdown
-  ↓
-Front Matter 解析
+Markdown 正文
   ↓
 Markdown → HTML
   ↓
@@ -69,7 +67,7 @@ JSDOM 创建 DOM
 ### 示例
 
 ```ts
-import { renderStyledContent } from "@wenyan-md/core/node";
+import { renderStyledContent } from "@wenyan-md/core/wrapper";
 
 const html = await renderStyledContent(markdown, {
   themeId: "default",
@@ -140,28 +138,36 @@ export interface RenderContext {
 
 ### 示例
 
+以下示例从完整的 Markdown 字符串 `markdown` 读取内容，图片相对路径以当前工作目录为基准。
+
 ```ts
-import { prepareRenderContext } from "@wenyan-md/core/node";
+import {
+  prepareRenderContext,
+  publishToWechatDraft,
+  publishImageTextToWechatDraft,
+} from "@wenyan-md/core/wrapper";
 
 const { gzhContent, absoluteDirPath } = await prepareRenderContext(
-  undefined,
+  markdown,
   { theme: "default", highlight: "solarized-light", macStyle: true, footnote: true },
-  myGetInputContentFn,
+  async (input) => ({ content: input ?? "", absoluteDirPath: process.cwd() }),
 );
+
+if (!gzhContent.title) throw new Error("未能找到文章标题");
 
 if (gzhContent.image_list && gzhContent.image_list.length > 0) {
   // 图片消息路径
   await publishImageTextToWechatDraft({
     ...gzhContent,
-    title: gzhContent.title!,
+    title: gzhContent.title,
     images: gzhContent.image_list,
-  });
+  }, { relativePath: absoluteDirPath });
 } else {
   // 图文文章路径
   await publishToWechatDraft({
     ...gzhContent,
-    title: gzhContent.title!,
-  });
+    title: gzhContent.title,
+  }, { relativePath: absoluteDirPath });
 }
 ```
 

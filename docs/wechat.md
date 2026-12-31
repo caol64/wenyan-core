@@ -17,7 +17,7 @@
 首先，请安装下列库：
 
 ```bash
-npm install jsdom form-data-encoder formdata-node
+npm install @wenyan-md/core jsdom form-data-encoder formdata-node
 ```
 
 ## publishToWechatDraft
@@ -184,37 +184,49 @@ HTML
 
 ## 典型完整流程
 
+以下示例的 `markdown` 为完整的 Markdown 字符串（包含 frontmatter）；图片相对路径以当前工作目录为基准。
+
 ### 图文文章
 
 ```ts
 import {
-  renderStyledContent,
-  publishToWechatDraft
-} from "@wenyan-md/core/node";
+  prepareRenderContext,
+  publishToWechatDraft,
+} from "@wenyan-md/core/wrapper";
 
-const { content, title } = await renderStyledContent(markdown);
+const { gzhContent, absoluteDirPath } = await prepareRenderContext(
+  markdown,
+  { theme: "default", highlight: "solarized-light", macStyle: true, footnote: true },
+  async (input) => ({ content: input ?? "", absoluteDirPath: process.cwd() }),
+);
 
 await publishToWechatDraft({
-  title: title ?? "未命名文章",
-  content,
-});
+  ...gzhContent,
+  title: gzhContent.title ?? "未命名文章",
+}, { relativePath: absoluteDirPath });
 ```
 
 ### 图片消息（小绿书）
 
 ```ts
 import {
-  renderStyledContent,
-  publishImageTextToWechatDraft
-} from "@wenyan-md/core/node";
+  prepareRenderContext,
+  publishImageTextToWechatDraft,
+} from "@wenyan-md/core/wrapper";
 
-const { content, title, image_list } = await renderStyledContent(markdown);
+const { gzhContent, absoluteDirPath } = await prepareRenderContext(
+  markdown,
+  { theme: "default", highlight: "solarized-light", macStyle: true, footnote: true },
+  async (input) => ({ content: input ?? "", absoluteDirPath: process.cwd() }),
+);
+
+if (!gzhContent.image_list?.length) throw new Error("图片消息至少需要一张图片");
 
 await publishImageTextToWechatDraft({
-  title: title ?? "未命名文章",
-  content,
-  images: image_list!,
-});
+  ...gzhContent,
+  title: gzhContent.title ?? "未命名文章",
+  images: gzhContent.image_list,
+}, { relativePath: absoluteDirPath });
 ```
 
 ## 适用场景
@@ -240,7 +252,7 @@ await publishImageTextToWechatDraft({
 
 ### 图文文章
 
-使用 `publishToWechatDraft` 接口发布文章时，每篇文章顶部需包含 frontmatter：
+通过 `prepareRenderContext` 处理 Markdown 再发布图文文章时，可以用 frontmatter 提供标题、封面等元数据。直接调用 `publishToWechatDraft` 时需通过 `ArticleOptions` 传入标题和 HTML 内容，不需要 frontmatter。Markdown 示例：
 
 ```md
 ---
