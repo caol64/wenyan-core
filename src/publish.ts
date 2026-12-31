@@ -31,12 +31,17 @@ export interface ImageTextArticleOptions extends ArticleOptions {
 interface PendingUploadGroup {
     activeCalls: number;
     byFilename: Map<string, Promise<WechatUploadResponse>>;
+    current?: Promise<WechatUploadResponse>;
+    success?: WechatUploadResponse;
 }
 
 export class WechatPublisher {
     private tokenStore: TokenStore | undefined;
     private uploadCacheStore: UploadCacheStore | undefined;
     private readonly inFlightUploads = new Map<string, PendingUploadGroup>();
+    private uploadCacheGeneration = 0;
+    private cacheMutationQueue: Promise<void> = Promise.resolve();
+    private cacheClearBarrier: Promise<void> = Promise.resolve();
     private uploadMaterial: WechatClient["uploadMaterial"];
     private publishArticle: WechatClient["publishArticle"];
     private _listDraftsFn: WechatClient["listDrafts"];
@@ -80,19 +85,26 @@ export class WechatPublisher {
             return await this.uploadMaterial("image", file, filename, accessToken);
         }
 
+        // Capture the boundary before blob reading/hashing can suspend.
+        const generation = this.uploadCacheGeneration;
         const hash = await cacheStore.calcHash(await file.arrayBuffer());
         const cacheKey = appId ? `${hash}:${appId}` : hash;
-        const cached = await cacheStore.get(cacheKey);
-        if (cached) {
-            return { media_id: cached.media_id, url: cached.url };
+        if (generation === this.uploadCacheGeneration) {
+            await this.cacheClearBarrier;
+            if (generation === this.uploadCacheGeneration) {
+                const cached = await cacheStore.get(cacheKey);
+                if (generation === this.uploadCacheGeneration && cached) {
+                    return { media_id: cached.media_id, url: cached.url };
+                }
+            }
         }
         if (!hash) {
             return await this.uploadMaterial("image", file, filename, accessToken);
         }
 
-        // Share only requests with the same content and upload identity.
-        // The credential is part of this transient, instance-local key, not the persistent cache.
-        const inFlightKey = JSON.stringify([hash, appId ?? null, accessToken, file.type]);
+        // Share only requests with the same content, upload identity and clear generation.
+        // The credential and generation are transient, instance-local, not persistent cache keys.
+        const inFlightKey = JSON.stringify([hash, appId ?? null, accessToken, file.type, generation]);
         let group = this.inFlightUploads.get(inFlightKey);
         if (!group) {
             group = { activeCalls: 0, byFilename: new Map() };
@@ -100,48 +112,64 @@ export class WechatPublisher {
         }
         const currentGroup = group;
         const ownAttempt = () => {
-            const pending = currentGroup.byFilename.get(filename);
-            if (pending) {
-                return pending;
-            }
+            // The caller only reaches here with no current attempt and no previous
+            // attempt for its own filename. Register synchronously before yielding.
             const request = Promise.resolve().then(async () => {
                 const data = await this.uploadMaterial("image", file, filename, accessToken);
-                await cacheStore.set(cacheKey, data.media_id, data.url);
+                if (generation === this.uploadCacheGeneration) {
+                    await this.enqueueCacheMutation(async () => {
+                        if (generation === this.uploadCacheGeneration) {
+                            await cacheStore.set(cacheKey, data.media_id, data.url);
+                        }
+                    });
+                }
+                currentGroup.success = data;
                 return data;
             }).finally(() => {
-                if (currentGroup.byFilename.get(filename) === request) {
-                    currentGroup.byFilename.delete(filename);
+                if (currentGroup.current === request) {
+                    currentGroup.current = undefined;
                 }
             });
             currentGroup.byFilename.set(filename, request);
+            currentGroup.current = request;
             return request;
         };
 
         currentGroup.activeCalls++;
         try {
-            const own = currentGroup.byFilename.get(filename);
-            if (own) {
-                return { ...await own };
-            }
-
-            const shared = currentGroup.byFilename.values().next().value;
-            if (shared) {
+            for (;;) {
+                const own = currentGroup.byFilename.get(filename);
+                if (own) {
+                    // Retain a shared same-filename rejection until this group drains.
+                    return { ...await own };
+                }
+                if (currentGroup.success) {
+                    return { ...currentGroup.success };
+                }
+                const shared = currentGroup.current;
+                if (!shared) {
+                    return { ...await ownAttempt() };
+                }
                 try {
                     return { ...await shared };
                 } catch {
-                    // A different filename may have caused the failure. Give this filename
-                    // its own attempt, sharing only with callers of that same filename.
-                    return { ...await ownAttempt() };
+                    // A different filename failed. Re-enter arbitration: at most
+                    // one attempt per filename, and one current attempt per group.
+                    // A different successful fallback satisfies remaining waiters.
                 }
             }
-
-            return await ownAttempt();
         } finally {
             currentGroup.activeCalls--;
             if (currentGroup.activeCalls === 0 && this.inFlightUploads.get(inFlightKey) === currentGroup) {
                 this.inFlightUploads.delete(inFlightKey);
             }
         }
+    }
+
+    private enqueueCacheMutation(work: () => Promise<void>): Promise<void> {
+        const request = this.cacheMutationQueue.then(work);
+        this.cacheMutationQueue = request.catch(() => undefined);
+        return request;
     }
 
     public async publishToDraft(accessToken: string, options: WechatPublishOptions): Promise<WechatPublishResponse> {
@@ -161,13 +189,20 @@ export class WechatPublisher {
     }
 
     public async clearCache(): Promise<void> {
-        this.inFlightUploads.clear();
-        if (this.tokenStore) {
-            await this.tokenStore.clear();
-        }
-        if (this.uploadCacheStore) {
-            await this.uploadCacheStore.clear();
-        }
+        this.uploadCacheGeneration++;
+        // Older uploads may return to their original callers, but may not join
+        // or repopulate the new generation. An already-started save must finish
+        // before the clear; new-generation cache reads wait for the clear.
+        const clearing = this.enqueueCacheMutation(async () => {
+            if (this.tokenStore) {
+                await this.tokenStore.clear();
+            }
+            if (this.uploadCacheStore) {
+                await this.uploadCacheStore.clear();
+            }
+        });
+        this.cacheClearBarrier = clearing.catch(() => undefined);
+        await clearing;
     }
 
     public async setExternalToken(appid: string, accessToken: string): Promise<void> {
